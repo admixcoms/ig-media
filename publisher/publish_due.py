@@ -88,14 +88,19 @@ def wait_public(url, tries=40):
     raise RuntimeError(f"공개 URL 접근 실패: {url}")
 
 
-def wait_finished(cid, token, tries=40):
+def wait_finished(cid, token, tries=40, error_grace=0):
+    """error_grace: ERROR를 받아도 이 횟수(5초 간격)까지는 더 물어본다.
+    2026-12-02 릴스가 07:2x에 ERROR였다가 나중에 FINISHED로 바뀜(인스타 쪽 일시 오류) → 바로 포기하지 않는다."""
     time.sleep(5)   # 바로 묻지 않고 조금 기다렸다가 (요청 수 줄이기)
+    errors = 0
     for _ in range(tries):
         code = call("GET", cid, token, {"fields": "status_code"}).get("status_code")
         if code == "FINISHED":
             return
-        if code in ("ERROR", "EXPIRED"):
+        if code == "EXPIRED" or (code == "ERROR" and errors >= error_grace):
             raise RuntimeError(f"container {cid} status={code}")
+        if code == "ERROR":
+            errors += 1
         time.sleep(5)
     raise RuntimeError(f"container {cid} 처리 시간 초과")
 
@@ -103,7 +108,9 @@ def wait_finished(cid, token, tries=40):
 def publish(post_dir, acct):
     token, user = acct["token"], acct["user_id"]
     rel = post_dir.relative_to(ROOT).as_posix()
-    images = sorted(post_dir.glob("*.jpg"))
+    # 릴스 커버(reel_cover.jpg)는 카드가 아니다 — 2026-12-02 발견: 10/22부터 카드 마지막 장에 커버가 붙어 올라가고
+    # 카드 게시 뒤 지워져 릴스는 커버 없이 올라감
+    images = sorted(p for p in post_dir.glob("*.jpg") if p.name != "reel_cover.jpg")
     caption = (post_dir / "caption.txt").read_text(encoding="utf-8").strip()
     found = find_existing(user, token, caption, ("CAROUSEL_ALBUM",))
     if found:   # 이미 올라가 있음(기록만 빠짐) → 다시 올리지 않는다
@@ -141,7 +148,12 @@ def publish_reel(post_dir, acct):
         params["cover_url"] = f"{RAW}/{rel}/reel_cover.jpg"
         wait_public(params["cover_url"])
     cid = call("POST", f"{user}/media", token, params)["id"]
-    wait_finished(cid, token, tries=120)   # 영상 처리는 1분 안팎, 최대 6분 대기
+    try:   # 영상 처리는 1분 안팎, 최대 10분 대기. ERROR가 와도 3분은 더 물어봄(12/2)
+        wait_finished(cid, token, tries=120, error_grace=36)
+    except RuntimeError as e:   # 그래도 안 되면 영상을 한 번 다시 맡긴다
+        print(f"[warn] 릴스 처리 실패 → 한 번 다시 맡김: {e}", flush=True)
+        cid = call("POST", f"{user}/media", token, params)["id"]
+        wait_finished(cid, token, tries=120, error_grace=36)
     link = publish_checked(user, token, cid, caption, ("VIDEO", "REELS"), post_dir / "reel_published.json")
     video.unlink()   # 저장소가 커지지 않게 영상은 지운다
     cover.unlink(missing_ok=True)
