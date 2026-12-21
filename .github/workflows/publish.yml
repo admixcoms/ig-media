@@ -47,4 +47,10 @@ jobs:
             git reset --hard "@{u}"
             exit 0
           fi
+          # 먼저 돈 실행이 같은 기록을 이미 저장했으면 보낼 것이 없다 → push 를 하지 않는다
+          # (12/19: 보낼 것도 없는 push 가 GitHub 연결 시간 초과로 끝나 '실패' 메일이 옴)
+          if [ "$(git rev-list --count '@{u}..HEAD')" = "0" ]; then
+            echo "[ok] record already saved - nothing to push"
+            exit 0
+          fi
           git push
